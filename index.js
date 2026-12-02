@@ -31,15 +31,40 @@ const JWT_SECRET =
   "dev-insecure-secret-change-me";
 const CLIENT_URL = process.env.CLIENT_URL || "http://localhost:3000";
 
+// Allowed CORS origins (comma-separated env values supported). Includes the
+// deployed Vercel client, local dev, and any CLIENT_URI/CLIENT_URL override.
+const ALLOWED_ORIGINS = [
+  ...new Set(
+    [
+      CLIENT_URL,
+      process.env.CLIENT_URI,
+      "http://localhost:3000",
+      "https://crowdfunding-platform-client-rho.vercel.app",
+    ]
+      .filter(Boolean)
+      .map((o) => o.trim())
+  ),
+];
+
 /* ------------------------- 2. Express App & Middleware --------------------- */
 const app = express();
 
 app.use(
   cors({
-    origin: CLIENT_URL,
+    origin(origin, callback) {
+      // Allow same-origin/no-origin requests and any allowlisted origin.
+      if (!origin || ALLOWED_ORIGINS.includes(origin)) return callback(null, true);
+      return callback(null, false);
+    },
     credentials: true,
+    methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+    optionsSuccessStatus: 204,
   })
 );
+
+// Explicit preflight handling for any route.
+app.options("*", cors());
 app.use(express.json({ limit: "2mb" }));
 
 // Root status/health route so hitting the API root confirms it is live.
