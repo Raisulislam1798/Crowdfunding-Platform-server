@@ -19,9 +19,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const { MongoClient, ObjectId } = require("mongodb");
-const { betterAuth } = require("better-auth");
-const { mongodbAdapter } = require("better-auth/adapters/mongodb");
-const { toNodeHandler } = require("better-auth/node");
+// better-auth is ESM-only; load it via dynamic import() (see setupBetterAuth).
 const Stripe = require("stripe");
 
 const PORT = process.env.PORT || 5000;
@@ -888,6 +886,12 @@ app.get("/api/auth/me", verifyJWT, async (req, res) => {
 let authInstance = null;
 async function setupBetterAuth(database) {
   try {
+    // Dynamic import keeps CommonJS happy while loading the ESM-only package.
+    const [{ betterAuth }, { mongodbAdapter }, { toNodeHandler }] = await Promise.all([
+      import("better-auth"),
+      import("better-auth/adapters/mongodb"),
+      import("better-auth/node"),
+    ]);
     authInstance = betterAuth({
       database: mongodbAdapter(database),
       secret: process.env.BETTER_AUTH_SECRET || JWT_SECRET,
