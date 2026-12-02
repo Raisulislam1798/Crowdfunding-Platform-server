@@ -831,6 +831,17 @@ const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
 const GOOGLE_REDIRECT_URI =
   process.env.GOOGLE_REDIRECT_URI || `${SERVER_URL}/api/auth/google/callback`;
 
+// Resolve the exact callback for this request. If a localhost URI is configured
+// but the request is HTTPS (Vercel), derive it from the real host so Google
+// never sees http://localhost.
+function resolveRedirectUri(req) {
+  const base = `${req.protocol}://${req.get("host")}`;
+  if (/localhost|127\.0\.0\.1/i.test(GOOGLE_REDIRECT_URI) && base.startsWith("https://")) {
+    return `${base}/api/auth/google/callback`;
+  }
+  return GOOGLE_REDIRECT_URI;
+}
+
 app.get("/api/auth/google/start", (req, res) => {
   if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
     // Not configured: bounce the user back to the login page with a clear,
@@ -844,7 +855,7 @@ app.get("/api/auth/google/start", (req, res) => {
   }
   const params = new URLSearchParams({
     client_id: GOOGLE_CLIENT_ID,
-    redirect_uri: GOOGLE_REDIRECT_URI,
+    redirect_uri: resolveRedirectUri(req),
     response_type: "code",
     scope: "openid email profile",
     access_type: "online",
@@ -859,6 +870,7 @@ app.get("/api/auth/google/callback", async (req, res) => {
       throw new Error(
         "Google sign-in is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in server/.env."
       );
+    const redirectUri = resolveRedirectUri(req);
     const code = req.query.code;
     if (!code) throw new Error("Missing authorization code from Google.");
 
@@ -869,7 +881,7 @@ app.get("/api/auth/google/callback", async (req, res) => {
         code: String(code),
         client_id: GOOGLE_CLIENT_ID,
         client_secret: GOOGLE_CLIENT_SECRET,
-        redirect_uri: GOOGLE_REDIRECT_URI,
+        redirect_uri: redirectUri,
         grant_type: "authorization_code",
       }),
     });
