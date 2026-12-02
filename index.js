@@ -42,6 +42,11 @@ app.use(
 );
 app.use(express.json({ limit: "2mb" }));
 
+// Root status/health route so hitting the API root confirms it is live.
+app.get("/", (req, res) => {
+  res.json({ ok: true, service: "FundPulse API", status: "running" });
+});
+
 // Ensure the DB is connected before handling any request (serverless cold starts).
 app.use(async (req, res, next) => {
   try {
