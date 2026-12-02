@@ -30,6 +30,9 @@ const JWT_SECRET =
   process.env.BETTER_AUTH_SECRET ||
   "dev-insecure-secret-change-me";
 const CLIENT_URL = process.env.CLIENT_URL || "http://localhost:3000";
+// Public origin of THIS API server (used to build exact OAuth redirect URIs).
+const SERVER_URL =
+  process.env.SERVER_URL || "https://crowdfunding-platform-server-jade.vercel.app";
 
 // Allowed CORS origins (comma-separated env values supported). Includes the
 // deployed Vercel client, local dev, and any CLIENT_URI/CLIENT_URL override.
@@ -48,6 +51,8 @@ const ALLOWED_ORIGINS = [
 
 /* ------------------------- 2. Express App & Middleware --------------------- */
 const app = express();
+// Honor X-Forwarded-* from Vercel so generated URLs use https and the real host.
+app.set("trust proxy", 1);
 
 app.use(
   cors({
@@ -824,8 +829,7 @@ app.post("/api/auth/google", async (req, res) => {
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
 const GOOGLE_REDIRECT_URI =
-  process.env.GOOGLE_REDIRECT_URI ||
-  `${process.env.SERVER_URL || `http://localhost:${PORT}`}/api/auth/google/callback`;
+  process.env.GOOGLE_REDIRECT_URI || `${SERVER_URL}/api/auth/google/callback`;
 
 app.get("/api/auth/google/start", (req, res) => {
   if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
@@ -925,7 +929,7 @@ async function setupBetterAuth(database) {
     authInstance = betterAuth({
       database: mongodbAdapter(database),
       secret: process.env.BETTER_AUTH_SECRET || JWT_SECRET,
-      baseURL: process.env.BETTER_AUTH_URL || `http://localhost:${PORT}`,
+      baseURL: process.env.BETTER_AUTH_URL || SERVER_URL,
       basePath: "/api/auth/better",
       emailAndPassword: { enabled: true },
       socialProviders: {
