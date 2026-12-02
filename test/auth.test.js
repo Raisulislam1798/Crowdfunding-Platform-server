@@ -71,7 +71,7 @@ function runMiddleware(mw, req) {
   _setDB(db);
   const col = db.collection;
 
-  // --- register supporter -> 50 credits ---
+  // --- register supporter -> 20 credits ---
   const s = await registerUser(db, {
     name: "Test Supporter",
     email: "sup@test.dev",
@@ -80,16 +80,16 @@ function runMiddleware(mw, req) {
   });
   assert.ok(s.token, "supporter gets token");
   assert.strictEqual(s.user.role, "supporter");
-  assert.strictEqual(s.user.credits, INITIAL_CREDITS.supporter, "supporter 50 credits");
+  assert.strictEqual(s.user.credits, INITIAL_CREDITS.supporter, "supporter 20 credits");
 
-  // --- register creator -> 20 credits ---
+  // --- register creator -> 50 credits ---
   const c = await registerUser(db, {
     name: "Test Creator",
     email: "cre@test.dev",
     password: "Creator@123",
     role: "creator",
   });
-  assert.strictEqual(c.user.credits, INITIAL_CREDITS.creator, "creator 20 credits");
+  assert.strictEqual(c.user.credits, INITIAL_CREDITS.creator, "creator 50 credits");
 
   // --- duplicate email rejected ---
   await assert.rejects(
@@ -126,18 +126,18 @@ function runMiddleware(mw, req) {
     "bad login rejected"
   );
 
-  // --- google sync creates new supporter with 50 credits ---
+  // --- google sync creates new supporter with 20 credits ---
   const g = await googleSyncUser(db, {
     email: "goog@test.dev",
     name: "Google User",
     googleId: "g-123",
   });
   assert.strictEqual(g.user.role, "supporter");
-  assert.strictEqual(g.user.credits, 50, "google new user 50 credits");
+  assert.strictEqual(g.user.credits, INITIAL_CREDITS.supporter, "google new user 20 credits");
   // second sync must not duplicate or re-grant credits
   const g2 = await googleSyncUser(db, { email: "goog@test.dev", name: "Google User" });
   assert.strictEqual(await col("users").countDocuments({ email: "goog@test.dev" }), 1);
-  assert.strictEqual(g2.user.credits, 50, "no double credit grant");
+  assert.strictEqual(g2.user.credits, INITIAL_CREDITS.supporter, "no double credit grant");
 
   // --- verifyJWT accepts valid token, rejects missing/garbage ---
   const okReq = { headers: { authorization: `Bearer ${s.token}` } };

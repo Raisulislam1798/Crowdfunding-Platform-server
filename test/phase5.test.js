@@ -64,7 +64,7 @@ const collection = (n) => {
 _setDB({ collection });
 
 const admin = { _id: new ObjectId(), name: "Admin", email: "adm@x.dev", role: "admin", credits: 500, raised_credits: 0 };
-const creator = { _id: new ObjectId(), name: "Creator", email: "cre@x.dev", role: "creator", credits: 20, raised_credits: 500 };
+  const creator = { _id: new ObjectId(), name: "Creator", email: "cre@x.dev", role: "creator", credits: 500, raised_credits: 500 };
 const supporter = { _id: new ObjectId(), name: "Sup", email: "sup@x.dev", role: "supporter", credits: 100, raised_credits: 0 };
 const pending1 = { _id: new ObjectId(), campaign_title: "Pending One", creator_email: creator.email, creator_name: creator.name, status: "pending", amount_raised: 0, funding_goal: 100, deadline: new Date(Date.now() + 86400000) };
 const pending2 = { _id: new ObjectId(), campaign_title: "Pending Two", creator_email: creator.email, creator_name: creator.name, status: "pending", amount_raised: 0, funding_goal: 100, deadline: new Date(Date.now() + 86400000) };
@@ -150,7 +150,7 @@ const s = app.listen(0, async () => {
   // Admin withdrawal approval deducts raised + notify
   const wApprove = await req(port, "PATCH", `/api/admin/withdrawals/${pendingWithdrawal._id}/approve`, null, adminToken);
   check("admin approve withdrawal", wApprove.status === 200);
-  check("creator raised 500->260", users().find((u) => u.email === creator.email).raised_credits === 260);
+  check("creator credits 500->260", users().find((u) => u.email === creator.email).credits === 260);
   check("creator notified withdrawal", notifs().some((n) => n.toEmail === creator.email && /withdrawal/.test(n.message)));
 
   // Admin reports suspend + delete

@@ -44,6 +44,16 @@ app.use(
 );
 app.use(express.json({ limit: "2mb" }));
 
+// Ensure the DB is connected before handling any request (serverless cold starts).
+app.use(async (req, res, next) => {
+  try {
+    if (!db) await connectDB();
+    next();
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 /* --------------------- 3. MongoDB Atlas Connection ------------------------- */
 let mongoClient = null;
 let db = null;
@@ -54,7 +64,16 @@ async function connectDB(uri = MONGODB_URI, dbName = DB_NAME) {
       "MONGODB_URI is missing. Set it in server/.env (see .env.example)."
     );
   }
-  mongoClient = new MongoClient(uri);
+  // Reuse a cached client across hot reloads / serverless invocations so we
+  // don't leak connections or hang in a cloud environment.
+  if (!global.__fundpulseMongoClient) {
+    global.__fundpulseMongoClient = new MongoClient(uri, {
+      maxPoolSize: 5,
+      serverSelectionTimeoutMS: 10000,
+    });
+  }
+  mongoClient = global.__fundpulseMongoClient;
+  if (db) return db;
   await mongoClient.connect();
   db = mongoClient.db(dbName);
   console.log(`[db] connected to database "${dbName}"`);
@@ -64,6 +83,41 @@ async function connectDB(uri = MONGODB_URI, dbName = DB_NAME) {
 function getDB() {
   if (!db) throw new Error("Database not connected. Call connectDB() first.");
   return db;
+}
+
+/* ---------------------- Balance safety (clamp at 0) ------------------------ */
+// Read-modify-write so a balance can never go below zero (works on any driver).
+async function adjustCredits(database, email, delta) {
+  const u = await database.collection("users").findOne({ email });
+  if (!u) return 0;
+  const next = Math.max(0, (u.credits || 0) + delta);
+  await database
+    .collection("users")
+    .updateOne({ email }, { $set: { credits: next } });
+  return next;
+}
+
+async function adjustRaised(database, email, delta) {
+  const u = await database.collection("users").findOne({ email });
+  if (!u) return 0;
+  const next = Math.max(0, (u.raised_credits || 0) + delta);
+  await database
+    .collection("users")
+    .updateOne({ email }, { $set: { raised_credits: next } });
+  return next;
+}
+
+// One-time normalization of any negative balances to 0.
+async function normalizeBalances(database) {
+  const r1 = await database
+    .collection("users")
+    .updateMany({ credits: { $lt: 0 } }, { $set: { credits: 0 } });
+  const r2 = await database
+    .collection("users")
+    .updateMany({ raised_credits: { $lt: 0 } }, { $set: { raised_credits: 0 } });
+  const n = (r1.modifiedCount || 0) + (r2.modifiedCount || 0);
+  if (n) console.log(`[normalize] clamped ${n} negative balance field(s) to 0`);
+  return n;
 }
 
 /* --------------------------- 4. Seed Data ---------------------------------- */
@@ -87,7 +141,7 @@ async function seedInitialData(database = getDB()) {
       email: "admin@fundpulse.app",
       passwordHash: hash("Admin@123456"),
       photo_url:
-        "https://i.ibb.co/3yfY5vN/amina-rahman-admin.jpg",
+        "/avatar.svg",
       role: "admin",
       credits: 500,
       raised_credits: 0,
@@ -97,7 +151,7 @@ async function seedInitialData(database = getDB()) {
       name: "Tanvir Ahmed",
       email: "tanvir.creator@fundpulse.app",
       passwordHash: hash("Creator@123456"),
-      photo_url: "https://i.ibb.co/6rTk9Qq/tanvir-ahmed.jpg",
+      photo_url: "/avatar.svg",
       role: "creator",
       credits: 20,
       raised_credits: 640,
@@ -107,7 +161,7 @@ async function seedInitialData(database = getDB()) {
       name: "Nusrat Jahan",
       email: "nusrat.creator@fundpulse.app",
       passwordHash: hash("Creator@123456"),
-      photo_url: "https://i.ibb.co/7W0m1Zb/nusrat-jahan.jpg",
+      photo_url: "/avatar.svg",
       role: "creator",
       credits: 20,
       raised_credits: 480,
@@ -117,7 +171,7 @@ async function seedInitialData(database = getDB()) {
       name: "Rafiul Islam",
       email: "rafiul.creator@fundpulse.app",
       passwordHash: hash("Creator@123456"),
-      photo_url: "https://i.ibb.co/5xGd9cL/rafiul-islam.jpg",
+      photo_url: "/avatar.svg",
       role: "creator",
       credits: 20,
       raised_credits: 310,
@@ -127,7 +181,7 @@ async function seedInitialData(database = getDB()) {
       name: "Sadia Chowdhury",
       email: "sadia.supporter@fundpulse.app",
       passwordHash: hash("Supporter@123456"),
-      photo_url: "https://i.ibb.co/2Wq7vBd/sadia-chowdhury.jpg",
+      photo_url: "/avatar.svg",
       role: "supporter",
       credits: 450,
       raised_credits: 0,
@@ -137,7 +191,7 @@ async function seedInitialData(database = getDB()) {
       name: "Mehedi Hasan",
       email: "mehedi.supporter@fundpulse.app",
       passwordHash: hash("Supporter@123456"),
-      photo_url: "https://i.ibb.co/4YQz7Xp/mehedi-hasan.jpg",
+      photo_url: "/avatar.svg",
       role: "supporter",
       credits: 320,
       raised_credits: 0,
@@ -147,7 +201,7 @@ async function seedInitialData(database = getDB()) {
       name: "Farhana Yasmin",
       email: "farhana.supporter@fundpulse.app",
       passwordHash: hash("Supporter@123456"),
-      photo_url: "https://i.ibb.co/9tR0kLm/farhana-yasmin.jpg",
+      photo_url: "/avatar.svg",
       role: "supporter",
       credits: 180,
       raised_credits: 0,
@@ -168,8 +222,7 @@ async function seedInitialData(database = getDB()) {
       deadline: future(38),
       reward_info:
         "Backers receive a digital impact report with panel-by-panel energy output, plus a printed thank-you note from the students of each partner school.",
-      campaign_image_url:
-        "https://i.ibb.co/vJ6m2sR/solar-microgrid-school.jpg",
+      campaign_image_url: "/campaign.svg",
       creator_name: "Tanvir Ahmed",
       creator_email: "tanvir.creator@fundpulse.app",
       status: "approved",
@@ -186,8 +239,7 @@ async function seedInitialData(database = getDB()) {
       deadline: future(45),
       reward_info:
         "Supporters get early access to the full open-source kit files and a Bengali-language teacher guide, plus a community shout-out in the release notes.",
-      campaign_image_url:
-        "https://i.ibb.co/0Qx7vKb/braille-learning-kit.jpg",
+      campaign_image_url: "/campaign.svg",
       creator_name: "Nusrat Jahan",
       creator_email: "nusrat.creator@fundpulse.app",
       status: "approved",
@@ -204,8 +256,7 @@ async function seedInitialData(database = getDB()) {
       deadline: future(30),
       reward_info:
         "Backers receive quarterly water-quality test results from each site and a photo map of every installed unit with the committee that maintains it.",
-      campaign_image_url:
-        "https://i.ibb.co/6m0vN8c/water-filtration-flood-zone.jpg",
+      campaign_image_url: "/campaign.svg",
       creator_name: "Rafiul Islam",
       creator_email: "rafiul.creator@fundpulse.app",
       status: "approved",
@@ -222,8 +273,7 @@ async function seedInitialData(database = getDB()) {
       deadline: future(52),
       reward_info:
         "Supporters receive a starter hydroponics guide, a bag of rooftop-grown salad greens at the launch event, and an invitation to the graduation showcase.",
-      campaign_image_url:
-        "https://i.ibb.co/L8pW3tq/rooftop-hydroponics-hub.jpg",
+      campaign_image_url: "/campaign.svg",
       creator_name: "Tanvir Ahmed",
       creator_email: "tanvir.creator@fundpulse.app",
       status: "approved",
@@ -240,8 +290,7 @@ async function seedInitialData(database = getDB()) {
       deadline: future(60),
       reward_info:
         "Backers receive the van's weekly route map, anonymised antenatal visit statistics, and a personal note from the midwife team at the six-month mark.",
-      campaign_image_url:
-        "https://i.ibb.co/Ws3d7vB/maternal-health-clinic-van.jpg",
+      campaign_image_url: "/campaign.svg",
       creator_name: "Nusrat Jahan",
       creator_email: "nusrat.creator@fundpulse.app",
       status: "approved",
@@ -258,8 +307,7 @@ async function seedInitialData(database = getDB()) {
       deadline: future(25),
       reward_info:
         "Supporters are credited in the film, receive a digital copy on release, and get an invite to the Dhaka premiere screening.",
-      campaign_image_url:
-        "https://i.ibb.co/1X7bMvK/sonargaon-craftspeople-film.jpg",
+      campaign_image_url: "/campaign.svg",
       creator_name: "Rafiul Islam",
       creator_email: "rafiul.creator@fundpulse.app",
       status: "approved",
@@ -276,8 +324,7 @@ async function seedInitialData(database = getDB()) {
       deadline: future(70),
       reward_info:
         "Early backers receive the pilot test data, a temperature-monitoring dashboard walkthrough, and first access to the open hardware design files.",
-      campaign_image_url:
-        "https://i.ibb.co/3kz8pFq/smart-cold-storage-box.jpg",
+      campaign_image_url: "/campaign.svg",
       creator_name: "Tanvir Ahmed",
       creator_email: "tanvir.creator@fundpulse.app",
       status: "pending",
@@ -556,7 +603,15 @@ async function seedInitialData(database = getDB()) {
 }
 
 /* ------------------- 4.5 Auth Services (JWT + Better Auth) ------------------ */
-const INITIAL_CREDITS = { supporter: 50, creator: 20 };
+const INITIAL_CREDITS = { supporter: 20, creator: 50 };
+
+// Single source of truth for role normalization + starting credits.
+function normalizeRole(raw) {
+  return String(raw ?? "").trim().toLowerCase();
+}
+function creditsForRole(raw) {
+  return INITIAL_CREDITS[normalizeRole(raw)] ?? 0;
+}
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const STRONG_PW = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
 
@@ -583,8 +638,8 @@ function publicUser(u) {
     email: u.email,
     photo_url: u.photo_url || "",
     role: u.role,
-    credits: u.credits,
-    raised_credits: u.raised_credits || 0,
+    credits: Math.max(0, u.credits ?? 0),
+    raised_credits: Math.max(0, u.raised_credits ?? 0),
     createdAt: u.createdAt,
   };
 }
@@ -595,26 +650,27 @@ function validateRegister({ name, email, password, role }) {
   if (!EMAIL_RE.test(email || "")) return "A valid email is required.";
   if (!STRONG_PW.test(password || ""))
     return "Password must be 8+ characters with upper, lower, number and symbol.";
-  if (!["supporter", "creator"].includes(role))
+  if (!["supporter", "creator"].includes(normalizeRole(role)))
     return "Role must be either supporter or creator.";
   return null;
 }
 
 async function registerUser(database, payload) {
-  const invalid = validateRegister(payload);
+  const role = normalizeRole(payload.role);
+  const invalid = validateRegister({ ...payload, role });
   if (invalid) throw new Error(invalid);
   const email = payload.email.trim().toLowerCase();
   const existing = await database.collection("users").findOne({ email });
   if (existing) throw new Error("An account with this email already exists.");
 
-  const role = payload.role;
   const doc = {
     name: payload.name.trim(),
     email,
     passwordHash: hashPassword(payload.password),
     photo_url: payload.photo_url || "",
     role,
-    credits: INITIAL_CREDITS[role], // granted ONCE on registration
+    // Exact role-based starting credits, granted ONCE on creation.
+    credits: creditsForRole(role),
     raised_credits: 0,
     createdAt: new Date(),
   };
@@ -645,7 +701,7 @@ async function googleSyncUser(database, payload) {
       passwordHash: hashPassword(crypto.randomBytes(24).toString("hex")),
       photo_url: payload.photo_url || "",
       role: "supporter", // default role for Google sign-ups
-      credits: INITIAL_CREDITS.supporter,
+      credits: creditsForRole("supporter"),
       raised_credits: 0,
       provider: "google",
       googleId: payload.googleId || null,
@@ -736,6 +792,85 @@ app.post("/api/auth/google", async (req, res) => {
   }
 });
 
+/* ------------------ Google OAuth 2.0 (redirect / callback) ------------------ */
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
+const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
+const GOOGLE_REDIRECT_URI =
+  process.env.GOOGLE_REDIRECT_URI ||
+  `${process.env.SERVER_URL || `http://localhost:${PORT}`}/api/auth/google/callback`;
+
+app.get("/api/auth/google/start", (req, res) => {
+  if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
+    // Not configured: bounce the user back to the login page with a clear,
+    // human-readable message instead of a raw 503 JSON page.
+    const target = new URL("/login", CLIENT_URL);
+    target.searchParams.set(
+      "error",
+      "Google sign-in is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to server/.env (see server/.env.example)."
+    );
+    return res.redirect(target.toString());
+  }
+  const params = new URLSearchParams({
+    client_id: GOOGLE_CLIENT_ID,
+    redirect_uri: GOOGLE_REDIRECT_URI,
+    response_type: "code",
+    scope: "openid email profile",
+    access_type: "online",
+    prompt: "select_account",
+  });
+  res.redirect("https://accounts.google.com/o/oauth2/v2/auth?" + params.toString());
+});
+
+app.get("/api/auth/google/callback", async (req, res) => {
+  try {
+    if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET)
+      throw new Error(
+        "Google sign-in is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in server/.env."
+      );
+    const code = req.query.code;
+    if (!code) throw new Error("Missing authorization code from Google.");
+
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code: String(code),
+        client_id: GOOGLE_CLIENT_ID,
+        client_secret: GOOGLE_CLIENT_SECRET,
+        redirect_uri: GOOGLE_REDIRECT_URI,
+        grant_type: "authorization_code",
+      }),
+    });
+    const tok = await tokenRes.json();
+    if (!tok.access_token)
+      throw new Error(tok.error_description || tok.error || "Google token exchange failed.");
+
+    const infoRes = await fetch(
+      "https://openidconnect.googleapis.com/v1/userinfo",
+      { headers: { Authorization: `Bearer ${tok.access_token}` } }
+    );
+    const info = await infoRes.json();
+    if (!info.email) throw new Error("Google did not return an email address.");
+
+    // Find-or-create the user (credits granted once) and issue our own JWT.
+    const result = await googleSyncUser(getDB(), {
+      email: info.email,
+      name: info.name,
+      photo_url: info.picture,
+      googleId: info.sub,
+    });
+
+    const target = new URL("/", CLIENT_URL);
+    target.searchParams.set("token", result.token);
+    target.searchParams.set("role", result.user.role);
+    res.redirect(target.toString());
+  } catch (err) {
+    const target = new URL("/login", CLIENT_URL);
+    target.searchParams.set("error", err.message || "Google sign-in failed.");
+    res.redirect(target.toString());
+  }
+});
+
 app.get("/api/auth/me", verifyJWT, async (req, res) => {
   try {
     const user = await getDB()
@@ -756,7 +891,7 @@ async function setupBetterAuth(database) {
     authInstance = betterAuth({
       database: mongodbAdapter(database),
       secret: process.env.BETTER_AUTH_SECRET || JWT_SECRET,
-      baseURL: process.env.BETTER_AUTH_URL || CLIENT_URL,
+      baseURL: process.env.BETTER_AUTH_URL || `http://localhost:${PORT}`,
       basePath: "/api/auth/better",
       emailAndPassword: { enabled: true },
       socialProviders: {
@@ -998,23 +1133,13 @@ app.delete("/api/campaigns/:id", verifyCreator, async (req, res) => {
     let refundedApproved = 0;
     for (const c of contributions) {
       if (c.status === "approved" || c.status === "pending") {
-        await database
-          .collection("users")
-          .updateOne(
-            { email: c.Supporter_email },
-            { $inc: { credits: c.Contribution_amount } }
-          );
+        await adjustCredits(database, c.Supporter_email, c.Contribution_amount);
         if (c.status === "approved") refundedApproved += c.Contribution_amount;
       }
     }
 
     if (refundedApproved > 0) {
-      await database
-        .collection("users")
-        .updateOne(
-          { email: campaign.creator_email },
-          { $inc: { raised_credits: -refundedApproved } }
-        );
+      await adjustRaised(database, campaign.creator_email, -refundedApproved);
     }
 
     await database
@@ -1070,12 +1195,20 @@ app.patch("/api/contributions/:id/approve", verifyCreator, async (req, res) => {
           { $inc: { amount_raised: contribution.Contribution_amount } }
         );
     }
-    await database
+    // Approved contributions increase the creator's spendable balance (and record raised).
+    await adjustCredits(database, contribution.creator_email, contribution.Contribution_amount);
+    await adjustRaised(database, contribution.creator_email, contribution.Contribution_amount);
+
+    // Return the creator's fresh balances so the client can sync the topbar
+    // credit badge instantly (no reload), always clamped at 0.
+    const updatedCreator = await database
       .collection("users")
-      .updateOne(
+      .findOne(
         { email: contribution.creator_email },
-        { $inc: { raised_credits: contribution.Contribution_amount } }
+        { projection: { credits: 1, raised_credits: 1 } }
       );
+    const credits = Math.max(0, updatedCreator?.credits || 0);
+    const raisedCredits = Math.max(0, updatedCreator?.raised_credits || 0);
 
     await notify(database, {
       message: `Your contribution of ${contribution.Contribution_amount} credits to ${contribution.campaign_title} was approved by ${req.dbUser.name}.`,
@@ -1083,7 +1216,7 @@ app.patch("/api/contributions/:id/approve", verifyCreator, async (req, res) => {
       actionRoute: "/supporter/dashboard",
     });
 
-    res.json({ ok: true });
+    res.json({ ok: true, credits, raised_credits: raisedCredits });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
@@ -1109,12 +1242,7 @@ app.patch("/api/contributions/:id/reject", verifyCreator, async (req, res) => {
       .updateOne({ _id: contribution._id }, { $set: { status: "rejected" } });
 
     // Refund the reserved credits back to the supporter.
-    await database
-      .collection("users")
-      .updateOne(
-        { email: contribution.Supporter_email },
-        { $inc: { credits: contribution.Contribution_amount } }
-      );
+    await adjustCredits(database, contribution.Supporter_email, contribution.Contribution_amount);
 
     await notify(database, {
       message: `Your contribution of ${contribution.Contribution_amount} credits to ${contribution.campaign_title} was rejected by ${req.dbUser.name}. The credits were refunded to your account.`,
@@ -1162,12 +1290,7 @@ app.post("/api/contributions", verifySupporter, async (req, res) => {
       return res.status(400).json({ ok: false, error: "Insufficient credits." });
 
     // Reserve (deduct) credits now; refunded if the creator rejects.
-    await database
-      .collection("users")
-      .updateOne(
-        { email: supporter.email },
-        { $inc: { credits: -amount } }
-      );
+    const remaining = await adjustCredits(database, supporter.email, -amount);
 
     const doc = {
       campaign_id: String(campaign._id),
@@ -1189,7 +1312,11 @@ app.post("/api/contributions", verifySupporter, async (req, res) => {
       actionRoute: "/creator/dashboard",
     });
 
-    res.status(201).json({ ok: true, contribution: { ...doc, _id: result.insertedId } });
+    res.status(201).json({
+      ok: true,
+      credits: remaining,
+      contribution: { ...doc, _id: result.insertedId },
+    });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
@@ -1314,9 +1441,7 @@ app.post("/api/payments/complete", verifySupporter, async (req, res) => {
       return res.status(400).json({ ok: false, error: "Invalid credit package." });
 
     const transaction_id = req.body?.transaction_id || `sim_${crypto.randomUUID()}`;
-    await database
-      .collection("users")
-      .updateOne({ email: req.dbUser.email }, { $inc: { credits } });
+    await adjustCredits(database, req.dbUser.email, credits);
     await database.collection("payments").insertOne({
       user_email: req.dbUser.email,
       user_name: req.dbUser.name,
@@ -1352,7 +1477,7 @@ app.get("/api/creator/withdrawable", verifyCreator, async (req, res) => {
     const creator = await getDB()
       .collection("users")
       .findOne({ email: req.dbUser.email });
-    const credits = creator?.raised_credits || 0;
+    const credits = Math.max(0, creator?.credits || 0);
     res.json({
       ok: true,
       withdrawable_credit: credits,
@@ -1378,8 +1503,8 @@ app.post("/api/withdrawals", verifyCreator, async (req, res) => {
       return res
         .status(400)
         .json({ ok: false, error: `Minimum withdrawal is ${WITHDRAW_MIN_CREDITS} credits.` });
-    if (credits > (creator.raised_credits || 0))
-      return res.status(400).json({ ok: false, error: "Insufficient raised credits." });
+    if (credits > (creator.credits || 0))
+      return res.status(400).json({ ok: false, error: "Insufficient credits." });
     if (!b.payment_system)
       return res.status(400).json({ ok: false, error: "Payment system is required." });
     if (!b.account_number)
@@ -1551,9 +1676,7 @@ app.delete("/api/admin/campaigns/:id", verifyAdmin, async (req, res) => {
       }
     }
     if (refundedApproved > 0)
-      await database
-        .collection("users")
-        .updateOne({ email: campaign.creator_email }, { $inc: { raised_credits: -refundedApproved } });
+      await adjustRaised(database, campaign.creator_email, -refundedApproved);
     await database.collection("contributions").deleteMany({ campaign_id: String(campaign._id) });
     await database.collection("campaigns").deleteOne({ _id: campaign._id });
     res.json({ ok: true, refunded: contributions.length });
@@ -1591,13 +1714,8 @@ app.patch("/api/admin/withdrawals/:id/approve", verifyAdmin, async (req, res) =>
     await database
       .collection("withdrawals")
       .updateOne({ _id: withdrawal._id }, { $set: { status: "approved" } });
-    // Deduct the withdrawn credits from the creator's raised credits.
-    await database
-      .collection("users")
-      .updateOne(
-        { email: withdrawal.creator_email },
-        { $inc: { raised_credits: -withdrawal.withdrawal_credit } }
-      );
+    // Deduct the withdrawn credits from the creator's balance (clamped at 0).
+    await adjustCredits(database, withdrawal.creator_email, -withdrawal.withdrawal_credit);
     await notify(database, {
       message: `Your withdrawal of ${withdrawal.withdrawal_credit} credits (${withdrawal.withdrawal_amount} USD via ${withdrawal.payment_system}) was approved.`,
       toEmail: withdrawal.creator_email,
@@ -1659,9 +1777,7 @@ app.delete("/api/admin/reports/:id", verifyAdmin, async (req, res) => {
         .toArray();
       for (const c of contributions) {
         if (c.status === "approved" || c.status === "pending")
-          await database
-            .collection("users")
-            .updateOne({ email: c.Supporter_email }, { $inc: { credits: c.Contribution_amount } });
+          await adjustCredits(database, c.Supporter_email, c.Contribution_amount);
       }
       await database.collection("contributions").deleteMany({ campaign_id: String(campaign._id) });
       await database.collection("campaigns").deleteOne({ _id: campaign._id });
@@ -1723,10 +1839,42 @@ app.use("/api", (req, res) => {
   res.status(404).json({ ok: false, error: "Route not found" });
 });
 
+/* --------------------- 5.1 Legacy Image URL Migration ---------------------- */
+// Replaces any legacy external image URLs (imgbb) in an existing database with
+// local, MongoDB-app-served placeholders so no broken images ever render.
+async function migrateLegacyImages(database) {
+  const legacyRe = "i\\.ibb\\.co|imgbb\\.com";
+  let changed = 0;
+  const users = await database
+    .collection("users")
+    .find({ photo_url: { $regex: legacyRe } })
+    .toArray();
+  for (const u of users) {
+    await database
+      .collection("users")
+      .updateOne({ _id: u._id }, { $set: { photo_url: "/avatar.svg" } });
+    changed++;
+  }
+  const campaigns = await database
+    .collection("campaigns")
+    .find({ campaign_image_url: { $regex: legacyRe } })
+    .toArray();
+  for (const c of campaigns) {
+    await database
+      .collection("campaigns")
+      .updateOne({ _id: c._id }, { $set: { campaign_image_url: "/campaign.svg" } });
+    changed++;
+  }
+  if (changed) console.log(`[migrate] replaced ${changed} legacy image URL(s)`);
+  return changed;
+}
+
 /* ------------------------- 6. Server Bootstrap ----------------------------- */
 async function startServer() {
   await connectDB();
   await seedInitialData();
+  await migrateLegacyImages(db);
+  await normalizeBalances(db);
   await setupBetterAuth(db);
   app.listen(PORT, () => {
     console.log(`[server] FundPulse API listening on http://localhost:${PORT}`);
@@ -1738,7 +1886,8 @@ function _setDB(database) {
   db = database;
 }
 
-module.exports = {
+// Export the Express app as the serverless handler, with helpers attached for tests.
+module.exports = Object.assign(app, {
   app,
   connectDB,
   seedInitialData,
@@ -1756,7 +1905,12 @@ module.exports = {
   verifyCreator,
   verifyAdmin,
   INITIAL_CREDITS,
-};
+  migrateLegacyImages,
+  adjustCredits,
+  adjustRaised,
+  normalizeBalances,
+});
+module.exports.default = app;
 
 if (require.main === module) {
   startServer().catch((err) => {
