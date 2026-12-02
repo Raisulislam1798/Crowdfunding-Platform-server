@@ -6,7 +6,8 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "dev": "node --watch index.js"
+    "dev": "node --watch index.js",
+    "test": "node test/seed.test.js && node test/auth.test.js && node test/http.test.js && node test/public.test.js && node test/jwt.test.js && node test/lifecycle.test.js && node test/phase5.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
